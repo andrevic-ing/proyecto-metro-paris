@@ -75,7 +75,7 @@ class Cierre(object):
 
 # Un Paso es una fila de la ruta: "en el minuto X el personaje está en la
 # estación Y, y acaba de hacer EVENTO". (namedtuple = tupla con nombres.)
-   Paso = namedtuple('Paso', ['minuto', 'estacion', 'linea', 'evento', 'desde', 'salida'],
+Paso = namedtuple('Paso', ['minuto', 'estacion', 'linea', 'evento', 'desde', 'salida'], defaults=(None, None))
 
 EV_ORIGEN = 'ORIGEN'            # punto de partida
 EV_VIAJE = 'VIAJE'              # llegó a la estación en tren por 'linea'
