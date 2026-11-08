@@ -502,9 +502,57 @@ def escribir_output(resultado, ruta_archivo, motivo_error=''):
 #
 # Al terminar, devuelve Resultado(..., verificado=True).
 
+def intervalos_estacion(ruta):
+    """Devuelve una lista de (estacion, inicio, fin): en qué estaciones
+    estuvo la persona y durante qué minutos."""
+    intervalos = []
+    pasos = ruta.pasos
+    for i in range(len(pasos)):
+        paso = pasos[i]
+        if paso.evento == EV_ORIGEN or paso.evento == EV_VIAJE:
+            inicio = paso.minuto
+            fin = inicio
+            for siguiente in pasos[i + 1:]:
+                if siguiente.evento == EV_VIAJE:
+                    fin = siguiente.salida
+                    break
+            intervalos.append((paso.estacion, inicio, fin))
+    return intervalos
+
+def choque_en_estacion(ruta_p, ruta_a):
+    """True si Pierre y Amélie están en la misma estación a la vez."""
+    for (est_p, ini_p, fin_p) in intervalos_estacion(ruta_p):
+        for (est_a, ini_a, fin_a) in intervalos_estacion(ruta_a):
+            if est_p == est_a and ini_p <= fin_a and ini_a <= fin_p:
+                return True
+    return False
+
+def choque_en_tunel(ruta_p, ruta_a):
+    """True si usan el mismo túnel en sentidos opuestos al mismo tiempo,
+    o viajan en el mismo tren."""
+    viajes_p = [x for x in ruta_p.pasos if x.evento == EV_VIAJE]
+    viajes_a = [x for x in ruta_a.pasos if x.evento == EV_VIAJE]
+    for vp in viajes_p:
+        for va in viajes_a:
+            if vp.linea != va.linea:
+                continue
+            sentido_opuesto = (vp.desde == va.estacion and vp.estacion == va.desde)
+            mismo_sentido = (vp.desde == va.desde and vp.estacion == va.estacion)
+            se_traslapan = vp.salida < va.minuto and va.salida < vp.minuto
+            if sentido_opuesto and se_traslapan:
+                return True
+            if mismo_sentido and vp.salida == va.salida:
+                return True
+    return False
+
+
 def verificar_colisiones(problema, ruta_p, ruta_a):
-    """TODO (Antony): devolver True si NO hay colisiones entre ambas rutas."""
-    raise NotImplementedError("Parte 2 pendiente: verificar_colisiones")
+    """Devuelve True si NO hay colisiones entre ambas rutas."""
+    if choque_en_estacion(ruta_p, ruta_a):
+        return False
+    if choque_en_tunel(ruta_p, ruta_a):
+        return False
+    return True
 
 
 def resolver(problema):
