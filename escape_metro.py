@@ -75,7 +75,7 @@ class Cierre(object):
 
 # Un Paso es una fila de la ruta: "en el minuto X el personaje está en la
 # estación Y, y acaba de hacer EVENTO". (namedtuple = tupla con nombres.)
-Paso = namedtuple('Paso', ['minuto', 'estacion', 'linea', 'evento'])
+   Paso = namedtuple('Paso', ['minuto', 'estacion', 'linea', 'evento', 'desde', 'salida'],
 
 EV_ORIGEN = 'ORIGEN'            # punto de partida
 EV_VIAJE = 'VIAJE'              # llegó a la estación en tren por 'linea'
@@ -372,7 +372,7 @@ def camino_minimo(problema, origen, destino, t_inicio=0):
                 t_salida = t_ini + problema.transbordo[u]
                 pasos.append(Paso(t_salida, u, tunel.linea, EV_TRANSBORDO))
             t_llegada = t_salida + problema.tiempo_tunel(tunel)
-            pasos.append(Paso(t_llegada, tunel.destino, tunel.linea, EV_VIAJE))
+            pasos.append(Paso(t_llegada, tunel.destino, tunel.linea, EV_VIAJE, u, t_salida))
 
             nuevo = (tunel.destino, tunel.linea)
             if t_llegada < dist.get(nuevo, INFINITO):
