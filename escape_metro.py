@@ -481,26 +481,25 @@ def escribir_output(resultado, ruta_archivo, motivo_error=''):
 # 6. PARTE 2 (ANTONY): COLISIONES, SINCRONIZACIÓN Y DESFASE
 # ======================================================================
 #
-# LO QUE YA TIENES DE LA PARTE 1 (no hay que reescribirlo):
-#   - leer_input(ruta) -> Problema (problema.ady, .transbordo, .cierres, ...)
-#   - camino_minimo(problema, origen, destino, t_inicio) -> Ruta o None
-#         Ruta.pasos = lista de Paso(minuto, estacion, linea, evento), con
-#         minutos ABSOLUTOS (ya incluyen t_inicio, es decir, el desfase).
-#   - Resultado(ruta_p, ruta_a, verificado, nota) y escribir_output(...)
+# IDEA GENERAL: se prueban los planes por orden de tiempo total (T_max) y se
+# devuelve el primero que no choca. Como todos los tiempos menores ya se
+# probaron sin éxito, ese primero es el óptimo.
 #
-# LO QUE FALTA (tu parte):
-#   (a) Condición de no-colisión TEMPORAL: Pierre y Amélie no pueden estar en
-#       la misma estación en el mismo minuto.
-#   (b) Condición de no-colisión ESPACIAL: no usar el mismo túnel al mismo
-#       tiempo en sentidos opuestos, ni viajar en el mismo tren.
-#   (c) Si las rutas mínimas independientes chocan, buscar otra combinación
-#       (otra ruta, o esperar) que NO choque y minimice T_max = max(T_P, T_A).
-#       Ojo: camino_minimo(..., t_inicio) ya acepta una hora de salida distinta.
-#   (d) Desfase: el que llegaría antes espera en su origen; ambos deben llegar
-#       en el mismo minuto.
-#   (e) Casos límite: sin ruta, mismo origen, etc.
+#   resolver                   coordina todo y decide entre ÉXITO y FALLO
+#     calcular_horizonte       hasta qué minuto vale la pena buscar
+#     buscar_plan              mejor plan que llega a más tardar en un tope
+#       candidatos_por_llegada todas las rutas de una persona, por llegada
+#         enumerar_caminos     todos los caminos sin repetir estaciones
+#         simular_camino       le pone minutos a un camino
+#           pasos_de_un_tunel  reglas de transbordo, cierre y retraso
+#       mejor_pareja           la mejor pareja sin choques de una llegada
+#         espera_total         criterio de desempate
+#     verificar_colisiones     True si dos rutas no chocan
 #
-# Al terminar, devuelve Resultado(..., verificado=True).
+# DECISIONES DE MODELADO:
+#   - La única espera libre es antes de salir. Antes de salir, la persona no
+#     cuenta como presente en ninguna estación.
+#   - No se consideran caminos que pasen dos veces por la misma estación.
 
 def intervalos_estacion(ruta):
     """Devuelve una lista de (estacion, inicio, fin): en qué estaciones
@@ -555,25 +554,174 @@ def verificar_colisiones(problema, ruta_p, ruta_a):
     return True
 
 
+def pasos_de_un_tunel(problema, linea, minuto, tunel):
+    """Pasos que se agregan a la ruta al tomar 'tunel', si la persona llegó a
+    tunel.origen por 'linea' en 'minuto'. Devuelve None si el transbordo
+    necesario está cerrado para siempre.
+
+    Son las mismas reglas de camino_minimo. Están en una sola función para que
+    enumerar_caminos y simular_camino no puedan calcular tiempos distintos."""
+    pasos = []
+    salida = minuto
+    if linea is not None and linea != tunel.linea:
+        inicio = problema.primer_instante_permitido(linea, tunel.linea, minuto)
+        if inicio == INFINITO:
+            return None
+        if inicio > minuto:
+            pasos.append(Paso(inicio, tunel.origen, linea, EV_ESPERA))
+        salida = inicio + problema.transbordo[tunel.origen]
+        pasos.append(Paso(salida, tunel.origen, tunel.linea, EV_TRANSBORDO))
+    llegada = salida + problema.tiempo_tunel(tunel)
+    pasos.append(Paso(llegada, tunel.destino, tunel.linea, EV_VIAJE,
+                      tunel.origen, salida))
+    return pasos
+
+
+def enumerar_caminos(problema, origen, destino, tope=INFINITO):
+    """Devuelve todas las listas de Tunel que llevan de origen a destino sin
+    repetir estaciones (búsqueda en profundidad).
+
+    Se abandona un camino cuando, aun saliendo en el minuto 0, ya pasó de
+    'tope': seguir o salir más tarde solo lo haría llegar después."""
+    caminos = []
+    visitadas = {origen}
+    actual = []                 # túneles del camino que se está explorando
+
+    def explorar(estacion, linea, minuto):
+        if estacion == destino:
+            caminos.append(list(actual))    # copia: 'actual' sigue cambiando
+            return
+        for tunel in problema.ady[estacion]:
+            if tunel.destino in visitadas:
+                continue
+            pasos = pasos_de_un_tunel(problema, linea, minuto, tunel)
+            if pasos is None or pasos[-1].minuto > tope:
+                continue
+            visitadas.add(tunel.destino)
+            actual.append(tunel)
+            explorar(tunel.destino, tunel.linea, pasos[-1].minuto)
+            actual.pop()                    # retroceder para probar otro túnel
+            visitadas.remove(tunel.destino)
+
+    explorar(origen, None, 0)
+    return caminos
+
+
+def simular_camino(problema, origen, tuneles, t_inicio):
+    """Recorre una lista de túneles saliendo en t_inicio y devuelve la Ruta con
+    el minuto de cada paso, o None si un transbordo está cerrado para siempre."""
+    pasos = [Paso(t_inicio, origen, None, EV_ORIGEN)]
+    linea = None
+    for tunel in tuneles:
+        nuevos = pasos_de_un_tunel(problema, linea, pasos[-1].minuto, tunel)
+        if nuevos is None:
+            return None
+        pasos.extend(nuevos)
+        linea = tunel.linea
+    return Ruta(t_inicio, pasos)
+
+
+def candidatos_por_llegada(problema, origen, destino, tope):
+    """Diccionario {minuto de llegada: [rutas]} con todas las rutas de una
+    persona que llegan a más tardar en 'tope'.
+
+    Agrupar por llegada sirve para comparar solo rutas que llegan juntas."""
+    candidatos = {}
+    for tuneles in enumerar_caminos(problema, origen, destino, tope):
+        t_inicio = 0
+        ruta = simular_camino(problema, origen, tuneles, t_inicio)
+        # salir más tarde nunca hace llegar antes: al pasar del tope se termina
+        while ruta is not None and ruta.llegada <= tope:
+            candidatos.setdefault(ruta.llegada, []).append(ruta)
+            t_inicio += 1
+            ruta = simular_camino(problema, origen, tuneles, t_inicio)
+    return candidatos
+
+
+def espera_total(ruta_p, ruta_a):
+    """Criterio de desempate entre planes con el mismo T_max: la suma de los
+    minutos de salida (cuánto esperan en total antes de salir)."""
+    return ruta_p.salida + ruta_a.salida
+
+
+def mejor_pareja(problema, rutas_p, rutas_a):
+    """Entre rutas que llegan en el mismo minuto, devuelve la pareja sin choques
+    con menor espera_total, o None si todas chocan."""
+    mejor = None
+    for ruta_p in rutas_p:
+        for ruta_a in rutas_a:
+            # '>=' conserva la primera pareja encontrada si hay empate, para que
+            # el resultado sea siempre el mismo
+            if mejor is not None and espera_total(ruta_p, ruta_a) >= espera_total(*mejor):
+                continue
+            if verificar_colisiones(problema, ruta_p, ruta_a):
+                mejor = (ruta_p, ruta_a)
+    return mejor
+
+
+def buscar_plan(problema, tope):
+    """Devuelve la pareja de rutas sin choques que llega más temprano, sin pasar
+    de 'tope', o None si no hay ninguna."""
+    de_pierre = candidatos_por_llegada(problema, problema.origen_p,
+                                       problema.destino_p, tope)
+    de_amelie = candidatos_por_llegada(problema, problema.origen_a,
+                                       problema.destino_a, tope)
+    for llegada in sorted(de_pierre):
+        if llegada in de_amelie:            # llegada simultánea
+            pareja = mejor_pareja(problema, de_pierre[llegada], de_amelie[llegada])
+            if pareja is not None:
+                return pareja
+    return None
+
+
+def calcular_horizonte(problema, t0):
+    """Último minuto de llegada que vale la pena probar:
+    H = t0 + suma de túneles + suma de transbordos + mayor fin de cierre.
+
+    Por qué basta: ya terminados los cierres, un camino sin repetir estaciones
+    tarda como máximo D = suma de túneles + suma de transbordos. Si un plan
+    llegara después de H, los dos habrían salido después del último cierre, y
+    restarle un minuto a toda la operación daría el mismo plan (sin choques)
+    llegando antes. Repitiéndolo se baja hasta H: si hay plan, hay uno hasta H.
+    (Un cierre sin fin no cuenta: es igual en todos los minutos.)"""
+    tuneles = sum(problema.tiempo_tunel(tunel)
+                  for salientes in problema.ady.values() for tunel in salientes)
+    transbordos = sum(problema.transbordo.values())
+    fines = [cierre.fin for cierre in problema.cierres if cierre.fin != INFINITO]
+    return t0 + tuneles + transbordos + max(fines, default=0)
+
+
 def resolver(problema):
-    """PROVISIONAL (Parte 1): rutas mínimas independientes + desfase simple,
-    SIN verificar colisiones. Antony debe reemplazar esta función.
-    Devuelve (Resultado, motivo_error)."""
-    rp = camino_minimo(problema, problema.origen_p, problema.destino_p, 0)
-    if rp is None:
+    """Encuentra el plan de escape óptimo. Devuelve (Resultado, '') si existe,
+    o (None, motivo) si no.
+
+    T0 es la cota inferior: nadie llega antes que por su propio camino mínimo.
+    Se busca con un tope pequeño (T0) y se agranda hasta el horizonte solo si
+    hace falta. El resultado es el mismo que buscar hasta el horizonte de una
+    vez, pero evita enumerar caminos larguísimos cuando el plan es corto."""
+    minima_p = camino_minimo(problema, problema.origen_p, problema.destino_p, 0)
+    if minima_p is None:
         return None, 'Pierre no puede llegar al búnker (no existe ruta).'
-    ra = camino_minimo(problema, problema.origen_a, problema.destino_a, 0)
-    if ra is None:
+    minima_a = camino_minimo(problema, problema.origen_a, problema.destino_a, 0)
+    if minima_a is None:
         return None, 'Amélie no puede llegar al búnker (no existe ruta).'
-    # el que tarda menos espera en su origen la diferencia
-    if rp.duracion > ra.duracion:
-        ra = camino_minimo(problema, problema.origen_a, problema.destino_a,
-                           rp.duracion - ra.duracion)
-    elif ra.duracion > rp.duracion:
-        rp = camino_minimo(problema, problema.origen_p, problema.destino_p,
-                           ra.duracion - rp.duracion)
-    return Resultado(rp, ra, verificado=False,
-                     nota='Provisional: sin verificar colisiones'), ''
+
+    sin_plan = ('No existe ningún plan de escape sin colisiones '
+                'con llegada simultánea.')
+    if problema.destino_p == problema.destino_a:
+        return None, sin_plan           # llegar juntos a una estación ya es chocar
+
+    t0 = max(minima_p.llegada, minima_a.llegada)
+    horizonte = calcular_horizonte(problema, t0)
+    margen = 0
+    while True:
+        tope = min(t0 + margen, horizonte)
+        pareja = buscar_plan(problema, tope)
+        if pareja is not None:
+            return Resultado(pareja[0], pareja[1], verificado=True), ''
+        if tope == horizonte:
+            return None, sin_plan
+        margen = 2 * margen + 1             # 0, 1, 3, 7, 15...
 
 
 # ======================================================================
